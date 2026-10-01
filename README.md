@@ -119,14 +119,16 @@ Current Time: 2025-01-15T10:35:00.000Z
 
 #### External Cron Mode (Default)
 - Requires external cron service (UptimeRobot, cron-job.org, etc.)
-- External service pings `http://your-server:3000/` every 5-10 minutes to trigger reconnections
+- External service pings `http://your-server:3000/` every 5-10 minutes; each ping logs in any account that is disconnected or failed (connected, connecting and already-scheduled accounts are skipped)
 - Recommended for platforms like Render, Railway, or Heroku free tiers that auto-sleep
 - **Setup**: Configure an external service to ping your endpoint regularly
 
 #### Internal Scheduling Mode (Self-Contained)
 - Set `USE_INTERNAL_SCHEDULING=true` in `.env`
 - No external services needed
-- Reconnects every 3-5 minutes automatically with random intervals
+- Stays connected; the library resumes dropped gateway sessions, and accounts whose session is closed permanently are logged in again with exponential backoff (30s doubling up to 5 min)
+- Re-sends the online status every 3-7 minutes with random intervals
+- Accounts with a rejected token (close code 4004 / invalid session) are not retried; a webhook alert is sent instead
 - Best for VPS, dedicated servers, or Docker deployments
 - Just run `npm start` and forget!
 

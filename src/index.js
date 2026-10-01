@@ -1,7 +1,7 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import { Temporal } from '@js-temporal/polyfill';
-import { initializeBots, connectAllBots, connectBot, getAllUsernames, getBotInstances, shutdownAllBots } from './connect.js';
+import { initializeBots, connectAllBots, getAllUsernames, getBotInstances, shutdownAllBots } from './connect.js';
 
 dotenv.config();
 
@@ -97,7 +97,7 @@ app.get('/', (req, res) => {
 
   // Build HTML account rows
   const accountRows = botInstances.map((bot, i) => {
-    const username = bot.client.user ? bot.client.user.username : null;
+    const username = bot.client?.user?.username ?? null;
     let displayName = 'Connecting...';
 
     // Determine display name based on auth
@@ -116,7 +116,7 @@ app.get('/', (req, res) => {
     let statusColor = '#6c757d'; // gray for unknown
     let statusBadge = '';
 
-    if (bot.status === 'connected' && bot.errorCount === 0) {
+    if (bot.status === 'connected') {
       statusColor = '#28a745'; // green - healthy
       statusBadge = '<span style="color: #28a745; font-weight: 500;">&#10003; Connected</span>';
     } else if (bot.status === 'connecting') {

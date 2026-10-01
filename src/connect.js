@@ -1,5 +1,5 @@
 import dotenv from 'dotenv';
-import { Client } from 'discord.js-selfbot-v13';
+import { Client, Options } from 'discord.js-selfbot-v13';
 import { sendError, sendLowError, sendInfo } from './error.js';
 dotenv.config();
 
@@ -106,37 +106,57 @@ function getTokens() {
 // Store all bot instances
 const botInstances = [];
 
-// Create bot instances for all tokens
+// Exponential backoff after failures: 30s, 60s, 120s, ... capped at 5 min
+const BASE_BACKOFF_MS = 30000;
+const MAX_BACKOFF_MS = 300000;
+
+// Set once on shutdown so failures from destroyed clients do not schedule new logins
+let shuttingDown = false;
+
+// Clients whose failure was already recorded or that were destroyed on purpose. A fatal close also
+// rejects login(), and destroy() emits a close event; neither may count as a (second) failure.
+const failedClients = new WeakSet();
+
+function destroyClient(bot) {
+  if (!bot.client) return;
+  failedClients.add(bot.client);
+  bot.client.destroy();
+}
+
+// Only the account's own user/member objects are needed to keep presence online.
+// Unbounded defaults cache every message (200 per channel across every guild), user,
+// member and presence the gateway delivers, which grows the heap by gigabytes over weeks.
+function makeBoundedCache(getSelfId) {
+  const isSelf = (entity) => entity.id === getSelfId();
+  return Options.cacheWithLimits({
+    ...Options.defaultMakeCacheSettings,
+    MessageManager: 0,
+    PresenceManager: 0,
+    // maxSize 0 would also drop the client's own entry; 1 + keepOverLimit retains it
+    UserManager: { maxSize: 1, keepOverLimit: isSelf },
+    GuildMemberManager: { maxSize: 1, keepOverLimit: isSelf },
+  });
+}
+
+// Create bot instances for all tokens. Clients are created per login attempt in startBot().
 export function initializeBots() {
-  const tokens = getTokens();
-
-  for (let i = 0; i < tokens.length; i++) {
-    const tokenObj = tokens[i];
-    const token = tokenObj.token;
-
-    // Create a Discord.js selfbot client for each token
-    const client = new Client({
-      checkUpdate: false,
-    });
-
+  for (const [id, { token, name }] of getTokens().entries()) {
     botInstances.push({
-      id: i,
-      client,
+      id,
+      client: null,
       token,
-      providedName: tokenObj.name,
+      providedName: name,
       username: null,
       lastReconnect: null,
-      nextReconnect: null,
       status: 'disconnected', // 'connecting' | 'connected' | 'error' | 'disconnected'
       errorCount: 0,
       totalErrorCount: 0,
       lastError: null,
       lastErrorTime: null,
-      consecutiveErrors: 0, // Track consecutive errors for backoff
-      backoffMs: 0, // Current backoff delay in ms
+      consecutiveErrors: 0, // Track consecutive failures for backoff
+      startTimeout: null, // Pending (staggered or backoff) login
       connectionTimeout: null,
       statusTimeout: null,
-      handlersSetup: false,
       firstConnect: true,
     });
   }
@@ -145,20 +165,19 @@ export function initializeBots() {
   return botInstances;
 }
 
+function displayName(bot) {
+  return bot.client?.user?.username ?? bot.username ?? bot.providedName ?? `Bot #${bot.id}`;
+}
+
 // Get username for a specific bot instance
 export function getUsername(botId = 0) {
-  if (botId >= 0 && botId < botInstances.length) {
-    const bot = botInstances[botId];
-    return bot.client.user ? bot.client.user.username : (bot.providedName || `Bot #${botId}`);
-  }
-  return 'Unknown';
+  const bot = botInstances[botId];
+  return bot ? displayName(bot) : 'Unknown';
 }
 
 // Get all usernames
 export function getAllUsernames() {
-  return botInstances.map((bot, index) =>
-    bot.client.user ? bot.client.user.username : (bot.providedName || `Bot #${index}`)
-  );
+  return botInstances.map(displayName);
 }
 
 // Mask token for safe logging
@@ -175,30 +194,29 @@ function maskTokenInString(str, token) {
   return str.replace(new RegExp(token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), maskToken(token));
 }
 
-// Setup error handlers for a bot instance (called once per bot)
-function setupErrorHandlers(botInstance) {
-  const { id, client } = botInstance;
+function log(bot, message) {
+  console.log(`[${new Date().toISOString()}] [Bot #${bot.id}] ${message}`);
+}
 
-  client.on("error", async (err) => {
+// Attach event handlers to a freshly created client. Events from a client that has
+// since been replaced by a newer login attempt are ignored.
+function attachHandlers(botInstance, client) {
+  const { id } = botInstance;
+  const on = (event, handler) => client.on(event, (...args) => {
+    if (botInstance.client === client) handler(...args);
+  });
+
+  on("error", async (err) => {
     const username = getUsername(id);
     let errorMessage = `Account: ${username} (Bot #${id}, Token: ${maskToken(botInstance.token)}) `;
     const errStr = err.toString();
 
-    // Track error in bot instance
+    // Track error in bot instance. Client errors are not connection loss; status is driven by
+    // gateway events and markFailed(), so a working connection is not reported (or replaced) as failed.
     botInstance.errorCount++;
     botInstance.totalErrorCount++;
-    botInstance.consecutiveErrors++;
-    botInstance.lastError = errStr;
+    botInstance.lastError = maskTokenInString(errStr, botInstance.token);
     botInstance.lastErrorTime = new Date();
-    botInstance.status = 'error';
-
-    // Calculate exponential backoff: 30s, 60s, 120s, 240s, etc. (capped at 5 min)
-    const baseBackoff = 30000; // 30 seconds
-    const maxBackoff = 300000; // 5 minutes
-    botInstance.backoffMs = Math.min(
-      baseBackoff * Math.pow(2, botInstance.consecutiveErrors - 1),
-      maxBackoff
-    );
 
     // Log full error details for debugging
     console.log(`[${new Date().toISOString()}] [Bot #${id}] ERROR DETAILS:`);
@@ -208,8 +226,7 @@ function setupErrorHandlers(botInstance) {
     const safeMessage = maskTokenInString(err.message || errStr, botInstance.token);
 
     console.log(`  Error message: ${safeMessage}`);
-    console.log(`  Error count: ${botInstance.errorCount}, consecutive: ${botInstance.consecutiveErrors}, total: ${botInstance.totalErrorCount}`);
-    console.log(`  Next retry backoff: ${(botInstance.backoffMs/1000).toFixed(0)}s`);
+    console.log(`  Error count: ${botInstance.errorCount}, total: ${botInstance.totalErrorCount}`);
 
     if (err.code) {
       console.log(`  Error code: ${err.code}`);
@@ -242,9 +259,7 @@ function setupErrorHandlers(botInstance) {
       errorMessage += `Rate limited by Discord. ${safeMessage}\n`;
       sendLowError(errorMessage);
     } else {
-      // Unknown error - send to webhook and log full details
-      console.log(`  ERROR - Full error object:`);
-      console.log(err);
+      // Unknown error - send to webhook (details logged above with the token masked)
       errorMessage += `An error occurred. ${safeMessage}\n`;
       sendLowError(errorMessage);
     }
@@ -252,13 +267,39 @@ function setupErrorHandlers(botInstance) {
     console.log(''); // Blank line for readability
   });
 
-  client.on("disconnect", () => {
-    botInstance.status = 'disconnected';
-    console.log(`[${new Date().toISOString()}] [Bot #${id}] Disconnected`);
+  // The library resumes or re-identifies on its own after recoverable closes.
+  on('shardReconnecting', () => {
+    botInstance.status = 'connecting';
+    log(botInstance, 'Gateway connection lost, reconnecting...');
+  });
+
+  on('shardResume', (_shardId, replayedEvents) => {
+    botInstance.status = 'connected';
+    log(botInstance, `Gateway session resumed (${replayedEvents} events replayed)`);
+  });
+
+  // After a re-identify the client is already ready, so only shardReady fires (not ready).
+  on('shardReady', () => {
+    if (!client.readyAt) return;
+    botInstance.status = 'connected';
+    log(botInstance, 'Gateway session re-identified');
+  });
+
+  // Fatal close: the library will not reconnect this client.
+  on('shardDisconnect', (event) => {
+    const reason = event.reason ? `: ${event.reason}` : '';
+    markFailed(botInstance, client, `Gateway closed permanently (code ${event.code}${reason})`, {
+      retry: event.code !== 4004, // 4004 = authentication failed
+    });
+  });
+
+  // Emitted (instead of a silent destroy) when Discord rejects the token during a reconnect.
+  on('invalidated', () => {
+    markFailed(botInstance, client, 'Session invalidated - token rejected by Discord', { retry: false });
   });
 
   // Monitor presence changes to detect if status goes idle
-  client.on('presenceUpdate', (oldPresence, newPresence) => {
+  on('presenceUpdate', (oldPresence, newPresence) => {
     if (!client.user || newPresence.userId !== client.user.id) return;
     const newStatus = newPresence.status;
 
@@ -279,12 +320,11 @@ function setupErrorHandlers(botInstance) {
     }
   });
 
-  client.on("ready", () => {
+  on("ready", () => {
     botInstance.username = client.user.username;
     botInstance.status = 'connected';
     botInstance.errorCount = 0;
     botInstance.consecutiveErrors = 0;
-    botInstance.backoffMs = 0;
     botInstance.lastError = null;
     botInstance.lastErrorTime = null;
 
@@ -338,11 +378,80 @@ function setupErrorHandlers(botInstance) {
 
     scheduleStatusRefresh();
   });
-
-  botInstance.handlersSetup = true;
 }
 
-// Connect all bots with staggered timing
+// Record a failed connection and, if retryable, schedule a fresh login with exponential backoff.
+// Only the first failure of the bot's current client counts.
+function markFailed(bot, client, message, { retry }) {
+  if (bot.client !== client || failedClients.has(client)) return;
+  failedClients.add(client);
+  clearTimeout(bot.connectionTimeout);
+  bot.connectionTimeout = null;
+  bot.status = 'error';
+  bot.lastError = message;
+  bot.lastErrorTime = new Date();
+  bot.errorCount++;
+  bot.totalErrorCount++;
+  bot.consecutiveErrors++;
+
+  const summary = `Account ${displayName(bot)} (Token: ${maskToken(bot.token)}): ${message}`;
+  if (!retry) {
+    log(bot, `${message} - not retrying`);
+    sendError(`${summary}. Not retrying automatically.`);
+    return;
+  }
+
+  const backoffMs = Math.min(BASE_BACKOFF_MS * 2 ** (bot.consecutiveErrors - 1), MAX_BACKOFF_MS);
+  log(bot, `${message} - retrying in ${backoffMs / 1000}s`);
+  // Alert loudly on the first failure of a streak only; retries go to the low-priority webhook
+  const notify = bot.consecutiveErrors === 1 ? sendError : sendLowError;
+  notify(`${summary}. Retrying in ${backoffMs / 1000}s.`);
+  scheduleStart(bot, backoffMs);
+}
+
+function scheduleStart(bot, delayMs) {
+  if (shuttingDown) return;
+  clearTimeout(bot.startTimeout);
+  bot.startTimeout = setTimeout(() => {
+    bot.startTimeout = null;
+    startBot(bot);
+  }, delayMs);
+}
+
+// Replace the bot's client with a new one and log in. A destroyed client cannot be reused.
+function startBot(bot) {
+  if (shuttingDown) return;
+  destroyClient(bot);
+  clearTimeout(bot.statusTimeout);
+  bot.statusTimeout = null;
+
+  const client = new Client({
+    checkUpdate: false,
+    makeCache: makeBoundedCache(() => client.user?.id),
+  });
+  attachHandlers(bot, client);
+  bot.client = client;
+  bot.status = 'connecting';
+  bot.lastReconnect = new Date();
+  log(bot, 'Logging in...');
+
+  client.login(bot.token).catch(err => {
+    markFailed(bot, client, `Login failed: ${maskTokenInString(err.message, bot.token)}`, {
+      retry: err.code !== 'TOKEN_INVALID',
+    });
+  });
+
+  // Detect hanging connections
+  clearTimeout(bot.connectionTimeout);
+  bot.connectionTimeout = setTimeout(() => {
+    bot.connectionTimeout = null;
+    if (bot.status === 'connecting') {
+      markFailed(bot, client, 'Connection timeout - no ready event from Discord after 60s', { retry: true });
+    }
+  }, 60000);
+}
+
+// Connect all bots that are neither connected, connecting, nor already scheduled to start
 export function connectAllBots(stagger = true, silentSkip = false) {
   if (botInstances.length === 0) {
     throw new Error('No bot instances initialized. Call initializeBots() first.');
@@ -352,66 +461,15 @@ export function connectAllBots(stagger = true, silentSkip = false) {
     console.log(`Connecting ${botInstances.length} bot(s)${stagger ? ' with staggered timing' : ''}...`);
   }
 
-  botInstances.forEach((botInstance, index) => {
-    // Skip bots that are already connected
-    if (botInstance.status === 'connected') {
-      if (!silentSkip) {
-        console.log(`[${new Date().toISOString()}] [Bot #${botInstance.id}] Already connected, skipping`);
-      }
+  botInstances.forEach((bot, index) => {
+    if (bot.status === 'connected' || bot.status === 'connecting' || bot.startTimeout) {
+      if (!silentSkip) log(bot, `Already ${bot.startTimeout ? 'scheduled' : bot.status}, skipping`);
       return;
     }
 
     const delay = stagger ? index * getRandomDelay(5000, 15000) : 0;
-
-    setTimeout(() => {
-      // Only setup error handlers once per bot
-      if (!botInstance.handlersSetup) {
-        setupErrorHandlers(botInstance);
-      }
-
-      botInstance.status = 'connecting';
-
-      botInstance.client.login(botInstance.token).catch(err => {
-        const safeMessage = maskTokenInString(err.message, botInstance.token);
-        console.log(`[${new Date().toISOString()}] [Bot #${botInstance.id}] Login failed:`, safeMessage);
-        botInstance.status = 'error';
-        botInstance.lastError = safeMessage;
-        botInstance.lastErrorTime = new Date();
-        botInstance.errorCount++;
-        botInstance.totalErrorCount++;
-        botInstance.consecutiveErrors++;
-        const name = getUsername(botInstance.id);
-        sendError(`Account ${name} (Token: ${maskToken(botInstance.token)}) login failed: ${safeMessage}`);
-      });
-
-      botInstance.lastReconnect = new Date();
-      console.log(`[${new Date().toISOString()}] [Bot #${botInstance.id}] Initiating connection${stagger ? ` (delayed ${(delay / 1000).toFixed(1)}s)` : ''}...`);
-
-      // Clear any existing connection timeout
-      if (botInstance.connectionTimeout) {
-        clearTimeout(botInstance.connectionTimeout);
-      }
-
-      // Set timeout to detect hanging connections (60 seconds)
-      botInstance.connectionTimeout = setTimeout(() => {
-        if (botInstance.status === 'connecting') {
-          console.log(`[${new Date().toISOString()}] [Bot #${botInstance.id}] WARNING: Connection timeout after 60s`);
-          console.log(`  Status is still 'connecting' - no ready or error event received`);
-          console.log(`  This usually indicates:`);
-          console.log(`    - Invalid or expired user token`);
-          console.log(`    - Network/firewall blocking Discord WebSocket`);
-          console.log(`    - Discord rate limiting the connection attempts`);
-          botInstance.status = 'error';
-          botInstance.lastError = 'Connection timeout - no response from Discord';
-          botInstance.lastErrorTime = new Date();
-          botInstance.errorCount++;
-          botInstance.totalErrorCount++;
-          botInstance.consecutiveErrors++;
-          const name = getUsername(botInstance.id);
-          sendError(`Account ${name} (Token: ${maskToken(botInstance.token)}) connection timed out after 60s - likely invalid/expired token`);
-        }
-      }, 60000);
-    }, delay);
+    if (delay > 0) log(bot, `Connecting in ${(delay / 1000).toFixed(1)}s`);
+    scheduleStart(bot, delay);
   });
 }
 
@@ -420,96 +478,21 @@ function getRandomDelay(min, max) {
   return Math.floor(Math.random() * (max - min + 1)) + min;
 }
 
-// Connect a specific bot by ID
-export function connectBot(botId) {
-  if (botId < 0 || botId >= botInstances.length) {
-    throw new Error(`Invalid bot ID: ${botId}`);
-  }
-
-  const botInstance = botInstances[botId];
-
-  // Check if we should apply backoff delay
-  if (botInstance.backoffMs > 0 && botInstance.status === 'error') {
-    console.log(`[${new Date().toISOString()}] [Bot #${botId}] Delaying reconnection by ${(botInstance.backoffMs/1000).toFixed(0)}s due to errors`);
-    setTimeout(() => {
-      attemptConnection(botId);
-    }, botInstance.backoffMs);
-    return;
-  }
-
-  attemptConnection(botId);
-}
-
-// Internal function to actually attempt connection
-function attemptConnection(botId) {
-  const botInstance = botInstances[botId];
-
-  if (!botInstance.handlersSetup) {
-    setupErrorHandlers(botInstance);
-  }
-
-  botInstance.status = 'connecting';
-
-  botInstance.client.login(botInstance.token).catch(err => {
-    const safeMessage = maskTokenInString(err.message, botInstance.token);
-    console.log(`[${new Date().toISOString()}] [Bot #${botId}] Login failed:`, safeMessage);
-    botInstance.status = 'error';
-    botInstance.lastError = safeMessage;
-    botInstance.lastErrorTime = new Date();
-    botInstance.errorCount++;
-    botInstance.totalErrorCount++;
-    botInstance.consecutiveErrors++;
-    const name = getUsername(botId);
-    sendError(`Account ${name} (Token: ${maskToken(botInstance.token)}) login failed: ${safeMessage}`);
-  });
-
-  botInstance.lastReconnect = new Date();
-  console.log(`[${new Date().toISOString()}] [Bot #${botId}] Reconnecting...`);
-
-  // Clear any existing connection timeout
-  if (botInstance.connectionTimeout) {
-    clearTimeout(botInstance.connectionTimeout);
-  }
-
-  // Set timeout to detect hanging connections (60 seconds)
-  botInstance.connectionTimeout = setTimeout(() => {
-    if (botInstance.status === 'connecting') {
-      console.log(`[${new Date().toISOString()}] [Bot #${botId}] WARNING: Connection timeout after 60s`);
-      console.log(`  Status is still 'connecting' - no ready or error event received`);
-      console.log(`  This usually indicates:`);
-      console.log(`    - Invalid or expired user token`);
-      console.log(`    - Network/firewall blocking Discord WebSocket`);
-      console.log(`    - Discord rate limiting the connection attempts`);
-      botInstance.status = 'error';
-      botInstance.lastError = 'Connection timeout - no response from Discord';
-      botInstance.lastErrorTime = new Date();
-      botInstance.errorCount++;
-      botInstance.totalErrorCount++;
-      botInstance.consecutiveErrors++;
-      const name = getUsername(botId);
-      sendError(`Account ${name} (Token: ${maskToken(botInstance.token)}) connection timed out after 60s - likely invalid/expired token`);
-    }
-  }, 60000);
-}
-
 // Graceful shutdown - destroy all clients and clear timers
 export function shutdownAllBots() {
+  shuttingDown = true;
   console.log(`[${new Date().toISOString()}] Shutting down ${botInstances.length} bot(s)...`);
   for (const bot of botInstances) {
-    if (bot.connectionTimeout) {
-      clearTimeout(bot.connectionTimeout);
-      bot.connectionTimeout = null;
-    }
-    if (bot.statusTimeout) {
-      clearTimeout(bot.statusTimeout);
-      bot.statusTimeout = null;
-    }
+    clearTimeout(bot.startTimeout);
+    clearTimeout(bot.connectionTimeout);
+    clearTimeout(bot.statusTimeout);
+    bot.startTimeout = bot.connectionTimeout = bot.statusTimeout = null;
     try {
-      bot.client.destroy();
+      destroyClient(bot);
       bot.status = 'disconnected';
-      console.log(`[${new Date().toISOString()}] [Bot #${bot.id}] Destroyed`);
+      log(bot, 'Destroyed');
     } catch (err) {
-      console.log(`[${new Date().toISOString()}] [Bot #${bot.id}] Error during shutdown:`, err.message);
+      log(bot, `Error during shutdown: ${err.message}`);
     }
   }
 }
