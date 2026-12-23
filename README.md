@@ -88,6 +88,18 @@ Discord logs an account out when its token is used by a client that does not mat
 4. Under **Request Headers**, copy `authorization` into `TOKEN` and `x-super-properties` into `CLIENT_PROPERTIES`
 5. Close the window **without logging out**, as logging out revokes the token
 
+### When to update `CLIENT_PROPERTIES`
+
+The app sends these properties to Discord unchanged at each login. They do not need to be updated when your browser updates, but should always be replaced together with the token.
+
+| Property | Effect of a mismatch with the original browser |
+|----------|------------------------------------------------|
+| `browser` | Token is invalidated |
+| `os` | Token is invalidated if the IP address changes at the same time |
+| Browser version, user agent, build number | No effect observed |
+
+This is based on [community testing](https://github.com/dolfies/discord.py-self/issues/954) of Discord's HTTP API in December 2026, not on official documentation, and may change. Avoid editing individual values by hand, as they should stay consistent with each other.
+
 ## 📊 Health Check Endpoint
 
 Visit `http://localhost:3000/` to see:
