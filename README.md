@@ -51,11 +51,12 @@ npm start
 Create a `.env` file in the project root:
 
 ```env
-# Discord Account Token (REQUIRED)
-TOKEN=your_discord_token_here
+# First account (REQUIRED): token, and x-super-properties header of the browser it was copied from
+TOKEN0=your_discord_token_here
+CLIENT_PROPERTIES0=your_x_super_properties_value_here
+NAME0=Main account
 
-# x-super-properties header of the browser the token was copied from (REQUIRED)
-CLIENT_PROPERTIES=your_x_super_properties_value_here
+# More accounts (OPTIONAL): TOKEN1, CLIENT_PROPERTIES1, NAME1, and so on
 
 # Discord Webhook URLs for error notifications (OPTIONAL)
 WEBHOOK_URL=https://discord.com/api/webhooks/your_webhook_url
@@ -69,8 +70,11 @@ PORT=3000
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `TOKEN` | ✅ Yes | - | Your Discord user token (`TOKENS` for several accounts, see `.env.example`) |
-| `CLIENT_PROPERTIES` | ✅ Yes | - | `x-super-properties` header of the browser the token was copied from |
+| `TOKEN0`, `TOKEN1`, ... | ✅ Yes | - | Discord user token of each account. Gaps in the numbering are fine |
+| `CLIENT_PROPERTIES0`, `CLIENT_PROPERTIES1`, ... | ✅ Yes | `CLIENT_PROPERTIES` | `x-super-properties` header of the browser the token with the same number was copied from |
+| `NAME0`, `NAME1`, ... | ❌ No | - | Label used in alerts until the account has connected |
+| `CLIENT_PROPERTIES` | ❌ No | - | Shared fallback for accounts without their own client properties |
+| `TOKENS` / `TOKEN` | ❌ No | - | Older formats, ignored if a numbered token is set. See `.env.example` |
 | `WEBHOOK_URL` | ❌ No | - | Discord webhook for high-priority error notifications |
 | `WEBHOOK_URL_LOW` | ❌ No | - | Discord webhook for low-priority error notifications |
 | `PORT` | ❌ No | `3000` | Port for the health check server |
@@ -85,10 +89,12 @@ Discord logs an account out when its token is used by a client that does not mat
 1. Open a private window, log in at `https://discord.com/login`
 2. Press `F12`, go to the **Network** tab and filter by `/api/v9`
 3. Click a channel, then select any request in the list
-4. Under **Request Headers**, copy `authorization` into `TOKEN` and `x-super-properties` into `CLIENT_PROPERTIES`
+4. Under **Request Headers**, copy `authorization` into `TOKEN0` and `x-super-properties` into `CLIENT_PROPERTIES0`
 5. Close the window **without logging out**, as logging out revokes the token
 
-### When to update `CLIENT_PROPERTIES`
+For another account, repeat this in a new private window and use the next number.
+
+### When to update the client properties
 
 The app sends these properties to Discord unchanged at each login. They do not need to be updated when your browser updates, but should always be replaced together with the token.
 
@@ -137,15 +143,15 @@ Current Time: 2025-01-15T10:35:00.000Z
 1. Push your code to a Git repository
 2. Create a new service in Coolify pointing to your repo
 3. Add environment variables in Coolify dashboard:
-   - `TOKEN=your_token`
-   - `CLIENT_PROPERTIES=your_x_super_properties`
+   - `TOKEN0=your_token`
+   - `CLIENT_PROPERTIES0=your_x_super_properties`
 4. Deploy!
 
 ### Render / Railway / Fly.io
 1. Connect your GitHub repository
 2. Add environment variables in the dashboard:
-   - `TOKEN=your_token`
-   - `CLIENT_PROPERTIES=your_x_super_properties`
+   - `TOKEN0=your_token`
+   - `CLIENT_PROPERTIES0=your_x_super_properties`
 3. Deploy as a web service
 4. The app will start automatically
 
@@ -177,7 +183,7 @@ pm2 startup
 ### "Token rejected" alert
 - Your Discord token has expired or is incorrect
 - You may have changed your Discord password (requires a new token)
-- `CLIENT_PROPERTIES` may come from a different browser than the token
+- The client properties may come from a different browser than the token
 - Copy both again using the steps above, then restart the app
 
 ### Connection keeps dropping

@@ -329,7 +329,6 @@ app.get('/', (req, res) => {
 
 const port = process.env.PORT || 3000;
 console.log('Starting Discord Always Online...');
-initializeBots();
 
 // Log in only once the server is up, so a failed start never touches Discord
 const server = app.listen(port, '0.0.0.0', (err) => {
@@ -341,6 +340,7 @@ const server = app.listen(port, '0.0.0.0', (err) => {
   if (DASHBOARD_PASSWORD) {
     console.log('Dashboard password is set - append ?password=<your_password> to reveal account names');
   }
+  initializeBots();
   connectAllBots();
 });
 

@@ -78,7 +78,7 @@ function _getTokensRaw() {
     return [process.env.TOKEN];
   }
 
-  throw new Error('No tokens found. Please set either TOKENS (JSON array) or TOKEN (single value) in .env');
+  throw new Error('No tokens found. Set TOKEN0, TOKEN1, ... (or TOKENS or TOKEN)');
 }
 
 // Decode the browser's client properties: the base64 x-super-properties header value, or JSON.
@@ -99,11 +99,21 @@ function parseClientProperties(raw) {
   return required.every(value => typeof value === 'string' && value) ? properties : null;
 }
 
-// Accounts to keep online. properties is null when no valid client properties are configured.
-export function getAccounts() {
-  const rawTokens = _getTokensRaw();
-  const shared = process.env.CLIENT_PROPERTIES;
-  return rawTokens.map(t => {
+// Accounts from TOKEN0, TOKEN1, ... with optional NAME<n> and CLIENT_PROPERTIES<n>. Gaps are allowed.
+function getNumberedAccounts() {
+  return Object.keys(process.env)
+    .map(key => /^TOKEN(\d+)$/.exec(key)?.[1])
+    .filter(n => n !== undefined && process.env[`TOKEN${n}`].trim())
+    .sort((a, b) => a - b)
+    .map(n => ({
+      name: process.env[`NAME${n}`] || `TOKEN${n}`,
+      token: process.env[`TOKEN${n}`].trim(),
+      properties: process.env[`CLIENT_PROPERTIES${n}`],
+    }));
+}
+
+function getListedAccounts() {
+  return _getTokensRaw().map(t => {
     if (typeof t === 'object' && t !== null) {
       return { name: t.name || null, token: t.token || t.value || null, properties: t.properties };
     }
@@ -115,6 +125,16 @@ export function getAccounts() {
       return { name: null, token: t.trim() };
     }
     return { name: null, token: String(t).trim() };
-  }).filter(t => t.token && t.token.length > 0)
-    .map(t => ({ ...t, properties: parseClientProperties(t.properties ?? shared) }));
+  }).filter(t => t.token && t.token.length > 0);
+}
+
+// Accounts to keep online. Numbered variables replace TOKENS and TOKEN, so no account is loaded twice.
+// properties is null when no valid client properties are configured.
+export function getAccounts() {
+  const numbered = getNumberedAccounts();
+  const accounts = numbered.length > 0 ? numbered : getListedAccounts();
+  return accounts.map(account => ({
+    ...account,
+    properties: parseClientProperties(account.properties || process.env.CLIENT_PROPERTIES),
+  }));
 }
