@@ -99,23 +99,39 @@ function parseClientProperties(raw) {
   return required.every(value => typeof value === 'string' && value) ? properties : null;
 }
 
-// Accounts from TOKEN0, TOKEN1, ... with optional NAME<n> and CLIENT_PROPERTIES<n>. Gaps are allowed.
+function accountFromObject(t) {
+  return { name: t.name || null, token: t.token || t.value || null, properties: t.client_properties || t.properties };
+}
+
+// One numbered variable: {"name": "...", "token": "...", "client_properties": "..."} or just the token.
+// Errors must not include the value, as they are logged and sent to the webhook.
+function parseNumberedAccount(key) {
+  const text = process.env[key].trim();
+  if (!/^[{["']/.test(text)) return { name: key, token: text };
+  let account;
+  try {
+    // Coolify/Docker may escape the quotes
+    account = accountFromObject(JSON.parse(text.replace(/\\"/g, '"')));
+  } catch {
+    throw new Error(`${key} is not valid JSON`);
+  }
+  if (typeof account.token !== 'string' || !account.token.trim()) throw new Error(`${key} has no "token"`);
+  return { ...account, name: account.name ?? key, token: account.token.trim() };
+}
+
+// Accounts from TOKEN0, TOKEN1, ... Gaps are allowed.
 function getNumberedAccounts() {
   return Object.keys(process.env)
     .map(key => /^TOKEN(\d+)$/.exec(key)?.[1])
     .filter(n => n !== undefined && process.env[`TOKEN${n}`].trim())
     .sort((a, b) => a - b)
-    .map(n => ({
-      name: process.env[`NAME${n}`] || `TOKEN${n}`,
-      token: process.env[`TOKEN${n}`].trim(),
-      properties: process.env[`CLIENT_PROPERTIES${n}`],
-    }));
+    .map(n => parseNumberedAccount(`TOKEN${n}`));
 }
 
 function getListedAccounts() {
   return _getTokensRaw().map(t => {
     if (typeof t === 'object' && t !== null) {
-      return { name: t.name || null, token: t.token || t.value || null, properties: t.properties };
+      return accountFromObject(t);
     }
     if (typeof t === 'string') {
       const colonIndex = t.indexOf(':');

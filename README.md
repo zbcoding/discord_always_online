@@ -51,12 +51,10 @@ npm start
 Create a `.env` file in the project root:
 
 ```env
-# First account (REQUIRED): token, and x-super-properties header of the browser it was copied from
-TOKEN0=your_discord_token_here
-CLIENT_PROPERTIES0=your_x_super_properties_value_here
-NAME0=Main account
+# First account (REQUIRED), on a single line
+TOKEN0='{"name": "Main account", "token": "your_discord_token", "client_properties": "your_x_super_properties"}'
 
-# More accounts (OPTIONAL): TOKEN1, CLIENT_PROPERTIES1, NAME1, and so on
+# More accounts (OPTIONAL): TOKEN1, TOKEN2, and so on
 
 # Discord Webhook URLs for error notifications (OPTIONAL)
 WEBHOOK_URL=https://discord.com/api/webhooks/your_webhook_url
@@ -70,15 +68,21 @@ PORT=3000
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `TOKEN0`, `TOKEN1`, ... | ✅ Yes | - | Discord user token of each account. Gaps in the numbering are fine |
-| `CLIENT_PROPERTIES0`, `CLIENT_PROPERTIES1`, ... | ✅ Yes | `CLIENT_PROPERTIES` | `x-super-properties` header of the browser the token with the same number was copied from |
-| `NAME0`, `NAME1`, ... | ❌ No | - | Label used in alerts until the account has connected |
-| `CLIENT_PROPERTIES` | ❌ No | - | Shared fallback for accounts without their own client properties |
+| `TOKEN0`, `TOKEN1`, ... | ✅ Yes | - | One account each, as JSON with the fields below. Gaps in the numbering are fine |
+| `CLIENT_PROPERTIES` | ❌ No | - | Shared fallback for accounts without their own `client_properties` |
 | `TOKENS` / `TOKEN` | ❌ No | - | Older formats, ignored if a numbered token is set. See `.env.example` |
 | `WEBHOOK_URL` | ❌ No | - | Discord webhook for high-priority error notifications |
 | `WEBHOOK_URL_LOW` | ❌ No | - | Discord webhook for low-priority error notifications |
 | `PORT` | ❌ No | `3000` | Port for the health check server |
 | `STATE_DIR` | ❌ No | system temp folder (`/state` in Docker) | Folder for the login history behind the login limit |
+
+Fields of `TOKEN0`, `TOKEN1`, ...:
+
+| Field | Required | Description |
+|-------|----------|-------------|
+| `token` | ✅ Yes | Discord user token |
+| `client_properties` | ✅ Yes | `x-super-properties` header of the browser the token was copied from |
+| `name` | ❌ No | Label used in alerts until the account has connected |
 
 ## 🔑 Getting Your Discord Token
 
@@ -89,7 +93,7 @@ Discord logs an account out when its token is used by a client that does not mat
 1. Open a private window, log in at `https://discord.com/login`
 2. Press `F12`, go to the **Network** tab and filter by `/api/v9`
 3. Click a channel, then select any request in the list
-4. Under **Request Headers**, copy `authorization` into `TOKEN0` and `x-super-properties` into `CLIENT_PROPERTIES0`
+4. Under **Request Headers**, copy `authorization` into the `token` field of `TOKEN0` and `x-super-properties` into its `client_properties` field
 5. Close the window **without logging out**, as logging out revokes the token
 
 For another account, repeat this in a new private window and use the next number.
@@ -142,16 +146,14 @@ Current Time: 2025-01-15T10:35:00.000Z
 ### Coolify / VPS (Recommended)
 1. Push your code to a Git repository
 2. Create a new service in Coolify pointing to your repo
-3. Add environment variables in Coolify dashboard:
-   - `TOKEN0=your_token`
-   - `CLIENT_PROPERTIES0=your_x_super_properties`
+3. Add a `TOKEN0` environment variable in the Coolify dashboard, on a single line and without quotes around the braces:
+   - `{"name": "Main account", "token": "your_token", "client_properties": "your_x_super_properties"}`
 4. Deploy!
 
 ### Render / Railway / Fly.io
 1. Connect your GitHub repository
-2. Add environment variables in the dashboard:
-   - `TOKEN0=your_token`
-   - `CLIENT_PROPERTIES0=your_x_super_properties`
+2. Add a `TOKEN0` environment variable in the dashboard, on a single line and without quotes around the braces:
+   - `{"name": "Main account", "token": "your_token", "client_properties": "your_x_super_properties"}`
 3. Deploy as a web service
 4. The app will start automatically
 

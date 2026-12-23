@@ -73,7 +73,7 @@ function stop(bot, message) {
 
 function start(bot) {
   if (!bot.properties) {
-    stop(bot, 'CLIENT_PROPERTIES is missing or invalid');
+    stop(bot, 'client_properties missing or invalid');
     return;
   }
   if (!bot.session && !canLogIn(bot.token)) {
