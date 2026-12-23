@@ -10,10 +10,10 @@ services:
     environment:
       - TOKENS=${TOKENS}
       - TOKEN=${TOKEN}
+      - CLIENT_PROPERTIES=${CLIENT_PROPERTIES}
       - WEBHOOK_URL=${WEBHOOK_URL}
       - WEBHOOK_URL_LOW=${WEBHOOK_URL_LOW}
       - PORT=${PORT:-3000}
-      - USE_INTERNAL_SCHEDULING=${USE_INTERNAL_SCHEDULING:-false}
       - DASHBOARD_PASSWORD=${DASHBOARD_PASSWORD}
     env_file:
       - .env
@@ -24,6 +24,9 @@ services:
     read_only: true
     tmpfs:
       - /tmp:noexec,nosuid,size=10M
+    # Login history must survive restarts for the login limit to work
+    volumes:
+      - login-history:/state
     # Resource limits
     deploy:
       resources:
@@ -33,3 +36,6 @@ services:
         reservations:
           cpus: '0.1'
           memory: 64M
+
+volumes:
+  login-history:

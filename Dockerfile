@@ -1,5 +1,5 @@
 # Use official Node.js LTS (Long Term Support) image
-FROM node:20-alpine
+FROM node:24-alpine
 
 # Create app directory
 WORKDIR /app
@@ -17,6 +17,10 @@ RUN npm ci --only=production && \
 
 # Copy application files
 COPY --chown=nodejs:nodejs . .
+
+# Login history, so restarts cannot get around the login limit
+ENV STATE_DIR=/state
+RUN mkdir /state && chown nodejs:nodejs /state
 
 # Switch to non-root user
 USER nodejs

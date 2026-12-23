@@ -1,12 +1,10 @@
 import dotenv from 'dotenv';
 import express from 'express';
 import { Temporal } from '@js-temporal/polyfill';
-import { initializeBots, connectAllBots, getAllUsernames, getBotInstances, shutdownAllBots } from './connect.js';
+import { initializeBots, connectAllBots, getBotInstances, shutdownAllBots } from './connect.js';
+import { getAlertStatus, sendError } from './error.js';
 
-dotenv.config();
-
-// Check if using internal scheduling mode (opt-in) or external cron mode (default)
-const USE_INTERNAL_SCHEDULING = process.env.USE_INTERNAL_SCHEDULING === 'true';
+dotenv.config({ quiet: true });
 
 // Dashboard password for revealing first 5 chars of account names
 const DASHBOARD_PASSWORD = process.env.DASHBOARD_PASSWORD || '';
@@ -79,25 +77,17 @@ app.get('/', (req, res) => {
     return res.status(429).send('Too Many Requests. Try again later.');
   }
 
-  const usernames = getAllUsernames();
   const botInstances = getBotInstances();
   const now = new Date();
   const uptime = process.uptime();
-  const mode = USE_INTERNAL_SCHEDULING ? 'Internal Scheduling' : 'External Cron';
   const formattedUptime = formatUptime(uptime);
 
   // Check if password query param matches for revealing account names
   const authenticated = DASHBOARD_PASSWORD && req.query.password === DASHBOARD_PASSWORD;
 
-  // In external cron mode, trigger reconnection when this endpoint is hit
-  if (!USE_INTERNAL_SCHEDULING) {
-    console.log("External cron ping received - triggering reconnection");
-    connectAllBots(true, true); // Stagger the reconnections, suppress already connected logs
-  }
-
   // Build HTML account rows
   const accountRows = botInstances.map((bot, i) => {
-    const username = bot.client?.user?.username ?? null;
+    const username = bot.username;
     let displayName = 'Connecting...';
 
     // Determine display name based on auth
@@ -125,7 +115,8 @@ app.get('/', (req, res) => {
       displayName = 'Connecting...';
     } else if (bot.status === 'error') {
       statusColor = '#dc3545'; // red - error
-      statusBadge = `<span style="color: #dc3545;">&#10007; Error (${bot.errorCount} recent, ${bot.totalErrorCount} total)</span>`;
+      statusBadge = `<span style="color: #dc3545;">&#10007; Stopped (${bot.totalErrorCount} errors)</span>`;
+      if (!username) displayName = 'Not connected';
     } else if (bot.status === 'disconnected') {
       statusColor = '#6c757d'; // gray - disconnected
       statusBadge = '<span style="color: #6c757d;">&#8855; Disconnected</span>';
@@ -295,8 +286,8 @@ app.get('/', (req, res) => {
               <p><span class="status-badge status-running">Running</span></p>
             </div>
             <div class="info-card">
-              <h3>Mode</h3>
-              <p>${escapeHtml(mode)}</p>
+              <h3>Alerts</h3>
+              <p>${escapeHtml(getAlertStatus())}</p>
             </div>
             <div class="info-card">
               <h3>Uptime</h3>
@@ -304,7 +295,7 @@ app.get('/', (req, res) => {
             </div>
             <div class="info-card">
               <h3>Accounts</h3>
-              <p>${usernames.length}</p>
+              <p>${botInstances.length}</p>
             </div>
           </div>
 
@@ -337,30 +328,32 @@ app.get('/', (req, res) => {
 });
 
 const port = process.env.PORT || 3000;
-const server = app.listen(port, '0.0.0.0', () => {
+console.log('Starting Discord Always Online...');
+initializeBots();
+
+// Log in only once the server is up, so a failed start never touches Discord
+const server = app.listen(port, '0.0.0.0', (err) => {
+  if (err) {
+    console.error(`Could not start server on port ${port}: ${err.message}`);
+    process.exit(1);
+  }
   console.log(`Health check server running on port ${port}`);
-  console.log(`Mode: ${USE_INTERNAL_SCHEDULING ? 'Internal Scheduling' : 'External Cron (default)'}`);
   if (DASHBOARD_PASSWORD) {
     console.log('Dashboard password is set - append ?password=<your_password> to reveal account names');
   }
+  connectAllBots();
 });
 
-// Discord connection logic
-console.log('Starting Discord Always Online...');
-console.log('Initializing bot instances...');
-const botInstances = initializeBots();
-
-console.log('Initial connection with staggered timing...');
-connectAllBots(true); // Stagger initial connections
-
-// Only use internal scheduling if explicitly enabled
-if (USE_INTERNAL_SCHEDULING) {
-  console.log('Internal scheduling mode enabled');
-  console.log('   Bots will stay connected indefinitely and only reconnect if disconnected');
-  console.log('   This is more reliable and less likely to trigger automation detection');
-} else {
-  console.log('Waiting for external cron pings to trigger reconnections...');
-}
+// Exiting would make Docker restart the app and log every account in again, over and over.
+// Go offline, report it and wait for a manual restart instead.
+let crashed = false;
+process.on('uncaughtException', (err) => {
+  console.error(`[${new Date().toISOString()}] Unexpected error:`, err);
+  if (crashed) return;
+  crashed = true;
+  shutdownAllBots();
+  sendError(`App stopped after an unexpected error: ${err?.message ?? err}. All accounts are offline until it is restarted.`);
+});
 
 // Graceful shutdown handler
 function handleShutdown(signal) {

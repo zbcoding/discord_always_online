@@ -4,7 +4,9 @@ Keep your Discord account's online status (green icon) active 24/7, regardless o
 
 ## Features
 - ** Error Notifications** - Optional Discord webhook notifications for errors
-- ** Dual Mode** - Supports both external cron (default) and internal scheduling modes
+- ** Login Protection** - Stops on rejected tokens and never logs in more than 10 times a day per account
+
+> ⚠️ **Warning**: Automating a user account breaks Discord's Terms of Service and can get the account banned. A bot token cannot be used instead: it only keeps the bot itself online, not your account.
 
 ## Quick Start
 
@@ -52,51 +54,45 @@ Create a `.env` file in the project root:
 # Discord Account Token (REQUIRED)
 TOKEN=your_discord_token_here
 
+# x-super-properties header of the browser the token was copied from (REQUIRED)
+CLIENT_PROPERTIES=your_x_super_properties_value_here
+
 # Discord Webhook URLs for error notifications (OPTIONAL)
 WEBHOOK_URL=https://discord.com/api/webhooks/your_webhook_url
 WEBHOOK_URL_LOW=https://discord.com/api/webhooks/your_low_priority_webhook_url
 
 # Server Configuration
 PORT=3000
-
-# Scheduling Mode
-# By default, uses external cron mode (requires external service to ping the endpoint)
-# Set to 'true' to enable internal scheduling (no external service needed)
-# USE_INTERNAL_SCHEDULING=true
 ```
 
 ### Environment Variables
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `TOKEN` | ✅ Yes | - | Your Discord user token |
+| `TOKEN` | ✅ Yes | - | Your Discord user token (`TOKENS` for several accounts, see `.env.example`) |
+| `CLIENT_PROPERTIES` | ✅ Yes | - | `x-super-properties` header of the browser the token was copied from |
 | `WEBHOOK_URL` | ❌ No | - | Discord webhook for high-priority error notifications |
 | `WEBHOOK_URL_LOW` | ❌ No | - | Discord webhook for low-priority error notifications |
 | `PORT` | ❌ No | `3000` | Port for the health check server |
-| `USE_INTERNAL_SCHEDULING` | ❌ No | `false` | Enable internal scheduling mode (no external cron needed) |
+| `STATE_DIR` | ❌ No | system temp folder (`/state` in Docker) | Folder for the login history behind the login limit |
 
 ## 🔑 Getting Your Discord Token
 
 > ⚠️ **Warning**: Your Discord token is like a password. Never share it or commit it to version control!
 
-1. Open Discord in your web browser
-2. Press `F12` to open Developer Tools
-3. Go to the **Application** tab
-4. In the left sidebar, expand **Local Storage** → `https://discord.com`
-5. Search for `token` in the filter box
-6. Copy the value (it usually starts with `Mfa.` or similar)
+Discord logs an account out when its token is used by a client that does not match the browser it was issued to, so copy the token and the browser's identity together:
 
-Alternatively:
-- Go to the **Network** tab
-- Filter by `/api`
-- Look for the `Authorization` header in any request
-- Copy the token value
+1. Open a private window, log in at `https://discord.com/login`
+2. Press `F12`, go to the **Network** tab and filter by `/api/v9`
+3. Click a channel, then select any request in the list
+4. Under **Request Headers**, copy `authorization` into `TOKEN` and `x-super-properties` into `CLIENT_PROPERTIES`
+5. Close the window **without logging out**, as logging out revokes the token
 
 ## 📊 Health Check Endpoint
 
 Visit `http://localhost:3000/` to see:
 - Account status
-- Current mode (Internal Scheduling / External Cron)
+- Whether webhook alerts are being delivered
 - Uptime
 - Last reconnection time
 
@@ -109,51 +105,41 @@ Accounts (1):
        Last: 2025-01-15T10:30:00.000Z
 
 Status: Running
-Mode: Internal Scheduling
+Alerts: Working
 Uptime: 42 minutes
 Current Time: 2025-01-15T10:35:00.000Z
 ```
 
 
-### Scheduling Modes
+### Reconnecting
 
-#### External Cron Mode (Default)
-- Requires external cron service (UptimeRobot, cron-job.org, etc.)
-- External service pings `http://your-server:3000/` every 5-10 minutes; each ping logs in any account that is disconnected or failed (connected, connecting and already-scheduled accounts are skipped)
-- Recommended for platforms like Render, Railway, or Heroku free tiers that auto-sleep
-- **Setup**: Configure an external service to ping your endpoint regularly
-
-#### Internal Scheduling Mode (Self-Contained)
-- Set `USE_INTERNAL_SCHEDULING=true` in `.env`
-- No external services needed
-- Stays connected; the library resumes dropped gateway sessions, and accounts whose session is closed permanently are logged in again with exponential backoff (30s doubling up to 5 min)
-- Re-sends the online status every 3-7 minutes with random intervals
-- Accounts with a rejected token (close code 4004 / invalid session) are not retried; a webhook alert is sent instead
-- Best for VPS, dedicated servers, or Docker deployments
-- Just run `npm start` and forget!
+- Dropped connections are resumed, waiting 5s and doubling up to 30 min while they keep failing. Three failures in a row send an alert
+- Accounts whose token Discord rejects (close code 4003 or 4004) are stopped and an alert is sent
+- Each account can log in at most 10 times in 24 hours, also across restarts. After that it is stopped and an alert is sent. A new token starts a new count
+- After an unexpected error the app takes all accounts offline, sends an alert and waits for a manual restart
+- Re-sends the online status every 3-7 minutes
 
 ## 🌐 Deployment Options
 
-### Coolify / VPS (Recommended: Use Internal Scheduling)
+### Coolify / VPS (Recommended)
 1. Push your code to a Git repository
 2. Create a new service in Coolify pointing to your repo
 3. Add environment variables in Coolify dashboard:
    - `TOKEN=your_token`
-   - `USE_INTERNAL_SCHEDULING=true` (recommended for VPS)
+   - `CLIENT_PROPERTIES=your_x_super_properties`
 4. Deploy!
 
-### Render / Railway / Fly.io (Use External Cron or Internal Scheduling)
+### Render / Railway / Fly.io
 1. Connect your GitHub repository
 2. Add environment variables in the dashboard:
    - `TOKEN=your_token`
-   - **Option A (External Cron - Default)**: Set up UptimeRobot or similar to ping your app URL every 5-10 minutes
-   - **Option B (Internal Scheduling)**: Add `USE_INTERNAL_SCHEDULING=true`
+   - `CLIENT_PROPERTIES=your_x_super_properties`
 3. Deploy as a web service
 4. The app will start automatically
 
-**Note**: For free tiers that auto-sleep, external cron (Option A) is recommended to wake the service.
+**Note**: On free tiers that auto-sleep, have UptimeRobot or similar open your app URL every 5-10 minutes to keep it awake.
 
-### Self-Hosted Server (Recommended: Use Internal Scheduling)
+### Self-Hosted Server
 ```bash
 # Clone on your server
 git clone https://github.com/zbcoding/discord_always_online.git
@@ -164,11 +150,11 @@ npm install
 
 # Configure environment
 cp .env.example .env
-nano .env  # Add your token and set USE_INTERNAL_SCHEDULING=true
+nano .env  # Add your token and client properties
 
 # Run with PM2 (recommended for production)
 npm install -g pm2
-pm2 start index.js --name discord-always-online
+pm2 start src/index.js --name discord-always-online
 pm2 save
 pm2 startup
 ```
@@ -176,10 +162,11 @@ pm2 startup
 
 ## Troubleshooting
 
-### "Invalid token" error
+### "Token rejected" alert
 - Your Discord token has expired or is incorrect
 - You may have changed your Discord password (requires a new token)
-- Copy a fresh token from Discord using the steps above
+- `CLIENT_PROPERTIES` may come from a different browser than the token
+- Copy both again using the steps above, then restart the app
 
 ### Connection keeps dropping
 - Discord might be rate-limiting you
